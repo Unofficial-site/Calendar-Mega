@@ -296,13 +296,14 @@ DESCRIPTION:Xの実際の投稿から検出されたIRIAMライブ開始情
  b.iriam.app/s/live/GageHhdieb
 END:VEVENT
 BEGIN:VEVENT
-UID:mega-iriam-prediction-2026-10-26@calendar-mega
-DTSTAMP:20261026T002600Z
-DTSTART:20261026T002600Z
-DTEND:20261026T005600Z
-SUMMARY:【予測】IRIAMライブ
-DESCRIPTION:過去のIRIAM配信実績を学習して予測した配信開
- 始日時です.\n学習確率: 75.0%
+UID:mega-iriam-real-2111828847197110668@calendar-mega
+DTSTAMP:20261018T143647Z
+DTSTART:20261018T143647Z
+DTEND:20261018T150647Z
+SUMMARY:【配信開始】IRIAMライブ
+DESCRIPTION:Xの実際の投稿から検出されたIRIAMライブ開始情
+ 報です.\nhttps://x.com/mega_urtr/status/2111828847197110668\nhttps://we
+ b.iriam.app/s/live/XZLK2XVAle
 END:VEVENT
 BEGIN:VEVENT
 UID:mega-iriam-prediction-2026-10-27@calendar-mega
@@ -375,5 +376,14 @@ DTEND:20261112T054800Z
 SUMMARY:【予測】IRIAMライブ
 DESCRIPTION:過去のIRIAM配信実績を学習して予測した配信開
  始日時です.\n学習確率: 80.0%
+END:VEVENT
+BEGIN:VEVENT
+UID:mega-iriam-prediction-2026-11-16@calendar-mega
+DTSTAMP:20261116T002600Z
+DTSTART:20261116T002600Z
+DTEND:20261116T005600Z
+SUMMARY:【予測】IRIAMライブ
+DESCRIPTION:過去のIRIAM配信実績を学習して予測した配信開
+ 始日時です.\n学習確率: 75.0%
 END:VEVENT
 END:VCALENDAR
