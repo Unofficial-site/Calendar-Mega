@@ -336,6 +336,16 @@ DESCRIPTION:Xの実際の投稿から検出されたIRIAMライブ開始情
  b.iriam.app/s/live/rqibUJgEHD
 END:VEVENT
 BEGIN:VEVENT
+UID:mega-iriam-real-2113158464889634837@calendar-mega
+DTSTAMP:20261022T064013Z
+DTSTART:20261022T064013Z
+DTEND:20261022T071013Z
+SUMMARY:【配信開始】IRIAMライブ
+DESCRIPTION:Xの実際の投稿から検出されたIRIAMライブ開始情
+ 報です.\nhttps://x.com/mega_urtr/status/2113158464889634837\nhttps://we
+ b.iriam.app/s/live/7COXnMdwYy
+END:VEVENT
+BEGIN:VEVENT
 UID:mega-iriam-prediction-2026-11-02@calendar-mega
 DTSTAMP:20261102T002600Z
 DTSTART:20261102T002600Z
