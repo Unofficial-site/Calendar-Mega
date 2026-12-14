@@ -1,65 +1,62 @@
+#!/usr/bin/env python3
+"""メガ・ウルトラギガ IRIAM配信カレンダー更新スクリプト。
+
+@mega_urtr のポストを15分ごとに確認し、IRIAM配信リンク
+(https://web.iriam.app/s/live/...) を含む新しいポストがあったら
+data.json に追加して calendar.ics を再生成する。無ければ何もしない。
+
+取得元は無料の FxTwitter API v2 (認証なし)。誤404が多いので
+リトライし、ダメなら FxTwitter / FixupX の RSS フィードに落とす。
+全て失敗した回は警告だけ出して正常終了し、次の実行で再試行する
+(カレンダーへの追加はポスト時刻で記録するので、遅れて検知しても
+時刻は正確。重複は post_id で防ぐ)。
+
+公開リポジトリの定期実行は60日間リポジトリに動きがないと
+自動で無効化されるため、新規ポストが30日以上ない場合は
+月1回だけハートビートとして data.json の meta を更新して
+コミットを発生させる。
+"""
+import json
 import os
 import re
-import json
-import math
+import sys
 import tempfile
-import html
-
-from datetime import datetime, timedelta, timezone, time
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
-from xml.etree import ElementTree as ET
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from html import unescape
 from zoneinfo import ZoneInfo
 
-
 USERNAME = "mega_urtr"
-
-RSS_URLS = [
-    f"https://fxtwitter.com/{USERNAME}/feed.xml?count=100",
-    f"https://fxtwitter.com/{USERNAME}/feed.atom.xml?count=100",
-]
-
 DATA_FILE = "data.json"
 ICS_FILE = "calendar.ics"
-
 JST = ZoneInfo("Asia/Tokyo")
-
-PREDICTION_DAYS = 30
-MIN_ACTIVE_DAYS = 7
 EVENT_DURATION_MINUTES = 30
+HEARTBEAT_DAYS = 30
+FETCH_COUNT = 20
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
 
 IRIAM_PATTERN = re.compile(
-    r"https://web\.iriam\.app/s/live/[A-Za-z0-9_-]+",
-    re.IGNORECASE
+    r"https://web\.iriam\.app/s/live/[A-Za-z0-9_-]+", re.IGNORECASE
 )
-
-STATUS_PATTERN = re.compile(
-    r"status[/:](\d+)",
-    re.IGNORECASE
-)
+TITLE_PATTERN = re.compile("\u3010([^\u3011]+)\u3011")
 
 
 def atomic_write(path, content):
     directory = os.path.dirname(os.path.abspath(path)) or "."
-
-    fd, temp_path = tempfile.mkstemp(
-        prefix=".tmp_",
-        dir=directory,
-        text=True
-    )
-
+    fd, temp_path = tempfile.mkstemp(prefix=".tmp_", dir=directory, text=True)
     try:
-        with os.fdopen(
-            fd,
-            "w",
-            encoding="utf-8",
-            newline=""
-        ) as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(content)
-
         os.replace(temp_path, path)
-
     except Exception:
         try:
             os.remove(temp_path)
@@ -68,792 +65,175 @@ def atomic_write(path, content):
         raise
 
 
-def parse_datetime(value):
-    if not value:
+def fetch(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return res.status, res.read()
+
+
+def normalize_api_post(raw):
+    post_id = str(raw.get("id") or "")
+    if not post_id:
         return None
-
-    value = value.strip()
-
-    try:
-        dt = datetime.fromisoformat(
-            value.replace("Z", "+00:00")
-        )
-
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-
-        return dt.astimezone(JST)
-
-    except ValueError:
-        pass
-
-    try:
-        dt = parsedate_to_datetime(value)
-
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-
-        return dt.astimezone(JST)
-
-    except (TypeError, ValueError):
+    ts = raw.get("created_timestamp")
+    if ts:
+        dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+    elif raw.get("created_at"):
+        dt = parsedate_to_datetime(raw["created_at"])
+    else:
         return None
+    return {
+        "post_id": post_id,
+        "datetime": dt.astimezone(JST).isoformat(),
+        "text": raw.get("text") or "",
+        "url": raw.get("url") or f"https://x.com/{USERNAME}/status/{post_id}",
+    }
 
 
-def normalize_text(value):
-    if not value:
-        return ""
-
-    value = html.unescape(value)
-
-    value = re.sub(
-        r"<br\s*/?>",
-        "\n",
-        value,
-        flags=re.IGNORECASE
+def fetch_api():
+    url = (
+        f"https://api.fxtwitter.com/2/profile/{USERNAME}/statuses?"
+        + urllib.parse.urlencode({"count": FETCH_COUNT})
     )
-
-    value = re.sub(
-        r"<[^>]+>",
-        "",
-        value
-    )
-
-    return value.strip()
-
-
-def fetch_url(url):
-    request = Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 "
-                "(compatible; Calendar-Mega/1.0; "
-                "+https://github.com/Unofficial-site/Calendar-Mega)"
-            ),
-            "Accept": (
-                "application/rss+xml, "
-                "application/atom+xml, "
-                "application/xml, "
-                "text/xml, "
-                "*/*"
-            ),
-        }
-    )
-
-    with urlopen(request, timeout=20) as response:
-        return response.read()
+    last_error = None
+    # 公開インスタンスは誤404を頻繁に返す (2026-12-14 実測)。
+    # 間隔を空けて何度か試す。
+    for attempt in range(8):
+        try:
+            status, body = fetch(url)
+            data = json.loads(body.decode("utf-8"))
+            if data.get("code") != 200:
+                raise RuntimeError(f"FxTwitter API code={data.get('code')}")
+            posts = [normalize_api_post(p) for p in data.get("results") or []]
+            posts = [p for p in posts if p]
+            if posts:
+                return posts
+            raise RuntimeError("API returned no posts")
+        except Exception as exc:
+            last_error = exc
+            if attempt < 7:
+                time.sleep(min(3 * (attempt + 1), 20))
+    raise RuntimeError(f"FxTwitter API failed: {last_error}")
 
 
-def get_element_text(element, names):
-    for name in names:
-        child = element.find(name)
-
-        if child is not None and child.text:
-            return child.text.strip()
-
-        for child in element.iter():
-            tag = child.tag
-
-            if isinstance(tag, str):
-                local_name = tag.split("}")[-1]
-
-                if local_name == name and child.text:
-                    return child.text.strip()
-
-    return ""
+def strip_html(text):
+    return unescape(re.sub(r"<[^>]+>", " ", text or "")).strip()
 
 
-def extract_post_id(item):
-    candidates = []
-
-    for child in item.iter():
-        tag = child.tag
-
-        if not isinstance(tag, str):
-            continue
-
-        local_name = tag.split("}")[-1].lower()
-
-        if local_name in ("link", "id", "guid"):
-            if child.text:
-                candidates.append(child.text.strip())
-
-            href = child.attrib.get("href")
-
-            if href:
-                candidates.append(href)
-
-    for value in candidates:
-        match = STATUS_PATTERN.search(value)
-
-        if match:
-            return match.group(1)
-
-    return None
-
-
-def parse_feed(xml_bytes):
+def parse_rss(xml_bytes):
     root = ET.fromstring(xml_bytes)
-
     posts = []
-    items = []
-
-    for element in root.iter():
-        tag = element.tag
-
-        if not isinstance(tag, str):
-            continue
-
-        local_name = tag.split("}")[-1].lower()
-
-        if local_name in ("item", "entry"):
-            items.append(element)
-
-    for item in items:
-        post_id = extract_post_id(item)
-
-        if not post_id:
-            continue
-
-        title = get_element_text(
-            item,
-            ["title"]
+    for item in root.iter("item"):
+        link = (item.findtext("link") or "").strip()
+        guid = (item.findtext("guid") or "").strip()
+        match = re.search(r"/status/(\d+)", link) or re.search(
+            r"/status/(\d+)", guid
         )
-
-        description = get_element_text(
-            item,
-            ["description", "summary", "content"]
-        )
-
-        link = ""
-
-        for child in item.iter():
-            tag = child.tag
-
-            if not isinstance(tag, str):
-                continue
-
-            local_name = tag.split("}")[-1].lower()
-
-            if local_name == "link":
-                href = child.attrib.get("href")
-
-                if href:
-                    link = href
-                    break
-
-                if child.text:
-                    link = child.text.strip()
-                    break
-
-        published = get_element_text(
-            item,
-            [
-                "pubDate",
-                "published",
-                "updated",
-                "date"
-            ]
-        )
-
-        dt = parse_datetime(published)
-
-        if dt is None:
+        if not match:
             continue
-
-        text = normalize_text(
-            title + "\n" + description
-        )
-
-        iriam_match = IRIAM_PATTERN.search(text)
-
-        if not iriam_match:
+        pub = (item.findtext("pubDate") or "").strip()
+        if not pub:
             continue
-
-        iriam_url = iriam_match.group(0)
-
-        if not link:
-            link = (
-                f"https://x.com/"
-                f"{USERNAME}/status/{post_id}"
-            )
-
-        posts.append({
-            "post_id": str(post_id),
-            "datetime": dt.isoformat(),
-            "text": text,
-            "url": link,
-            "iriam_url": iriam_url,
-        })
-
+        dt = parsedate_to_datetime(pub)
+        text = strip_html(item.findtext("description")) or strip_html(
+            item.findtext("title")
+        )
+        posts.append(
+            {
+                "post_id": match.group(1),
+                "datetime": dt.astimezone(JST).isoformat(),
+                "text": text,
+                "url": f"https://x.com/{USERNAME}/status/{match.group(1)}",
+            }
+        )
     return posts
+
+
+def fetch_rss():
+    last_error = None
+    for host in ("fxtwitter.com", "fixupx.com"):
+        url = f"https://{host}/{USERNAME}/feed.xml?count={FETCH_COUNT}"
+        for attempt in range(3):
+            try:
+                status, body = fetch(url)
+                if status != 200:
+                    raise RuntimeError(f"HTTP {status}")
+                posts = parse_rss(body)
+                if posts:
+                    return posts
+                raise RuntimeError("RSS parsed but contained no posts")
+            except Exception as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(3)
+    raise RuntimeError(f"RSS fallback failed: {last_error}")
 
 
 def fetch_posts():
-    errors = []
-    all_posts = {}
-
-    for rss_url in RSS_URLS:
-        try:
-            xml_bytes = fetch_url(rss_url)
-            posts = parse_feed(xml_bytes)
-
-            if posts:
-                for post in posts:
-                    all_posts[post["post_id"]] = post
-
-                print(
-                    f"RSS取得成功: {rss_url} "
-                    f"({len(posts)}件)"
-                )
-            else:
-                print(
-                    f"RSS取得成功だが対象投稿なし: "
-                    f"{rss_url}"
-                )
-
-        except HTTPError as e:
-            errors.append(
-                f"{rss_url}: HTTP {e.code}"
-            )
-
-        except URLError as e:
-            errors.append(
-                f"{rss_url}: {e.reason}"
-            )
-
-        except Exception as e:
-            errors.append(
-                f"{rss_url}: {e}"
-            )
-
-    if not all_posts:
-        error_text = "\n".join(errors)
-
-        raise RuntimeError(
-            "すべてのRSSから有効な投稿を取得できませんでした。\n"
-            + error_text
-        )
-
-    posts = list(all_posts.values())
-
-    posts.sort(
-        key=lambda x: x["datetime"]
-    )
-
-    return posts
-
-
-def load_data():
-    if not os.path.exists(DATA_FILE):
-        return {"posts": []}
-
     try:
-        with open(
-            DATA_FILE,
-            "r",
-            encoding="utf-8"
-        ) as f:
-            data = json.load(f)
-
-        if not isinstance(data, dict):
-            return {"posts": []}
-
-        posts = data.get("posts", [])
-
-        if not isinstance(posts, list):
-            posts = []
-
-        return {"posts": posts}
-
-    except Exception:
-        print(
-            "data.jsonを読み込めなかったため、"
-            "空の履歴として扱います。"
-        )
-
-        return {"posts": []}
+        return fetch_api(), "fxtwitter-api"
+    except Exception as api_error:
+        print(f"::warning::Primary source failed ({api_error}); trying RSS")
+        return fetch_rss(), "rss-fallback"
 
 
-def merge_posts(old_posts, new_posts):
-    merged = {}
-
-    for post in old_posts:
-        post_id = post.get("post_id")
-
-        if post_id:
-            merged[str(post_id)] = post
-
-    for post in new_posts:
-        post_id = post.get("post_id")
-
-        if post_id:
-            merged[str(post_id)] = post
-
-    result = list(merged.values())
-
-    result.sort(
-        key=lambda x: x.get("datetime", "")
-    )
-
-    return result
+def extract_title(text):
+    match = TITLE_PATTERN.search(text or "")
+    if match:
+        return match.group(1).strip()
+    for line in (text or "").splitlines():
+        cleaned = IRIAM_PATTERN.sub("", line)
+        cleaned = re.sub(r"https?://\S+", "", cleaned)
+        cleaned = re.sub(r"#\S+", "", cleaned).strip(" 　!！")
+        if cleaned:
+            return cleaned
+    return "メガ・ウルトラギガ IRIAM配信"
 
 
-def build_daily_history(posts):
-    daily = {}
-
-    for post in posts:
-        dt = parse_datetime(
-            post.get("datetime", "")
-        )
-
-        if dt is None:
-            continue
-
-        date = dt.date()
-
-        if date not in daily:
-            daily[date] = []
-
-        daily[date].append(dt)
-
-    for date in daily:
-        daily[date].sort()
-
-    return daily
-
-
-def calculate_weekday_probabilities(daily_history):
-    if not daily_history:
-        return {}
-
-    first_date = min(daily_history.keys())
-    last_date = max(daily_history.keys())
-
-    weekday_total = {
-        weekday: 0
-        for weekday in range(7)
+def to_record(post):
+    iriam = IRIAM_PATTERN.search(post["text"] or "")
+    return {
+        "post_id": post["post_id"],
+        "datetime": post["datetime"],
+        "title": extract_title(post["text"]),
+        "text": post["text"],
+        "url": post["url"],
+        "iriam_url": iriam.group(0) if iriam else "",
     }
 
-    weekday_active = {
-        weekday: 0
-        for weekday in range(7)
-    }
 
-    current = first_date
-
-    while current <= last_date:
-        weekday = current.weekday()
-        weekday_total[weekday] += 1
-
-        if current in daily_history:
-            weekday_active[weekday] += 1
-
-        current += timedelta(days=1)
-
-    probabilities = {}
-
-    for weekday in range(7):
-        total = weekday_total[weekday]
-        active = weekday_active[weekday]
-
-        if total <= 0:
-            probabilities[weekday] = 0.0
-        else:
-            probabilities[weekday] = active / total
-
-    return probabilities
-
-
-def circular_average_minutes(values):
-    if not values:
-        return None
-
-    angles = []
-
-    for minutes in values:
-        angle = (
-            minutes / 1440
-        ) * 2 * math.pi
-
-        angles.append(angle)
-
-    sin_sum = sum(
-        math.sin(angle)
-        for angle in angles
+def escape_ics_text(text):
+    return (
+        (text or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
     )
-
-    cos_sum = sum(
-        math.cos(angle)
-        for angle in angles
-    )
-
-    average_angle = math.atan2(
-        sin_sum,
-        cos_sum
-    )
-
-    if average_angle < 0:
-        average_angle += 2 * math.pi
-
-    minutes = (
-        average_angle
-        / (2 * math.pi)
-        * 1440
-    )
-
-    return int(round(minutes)) % 1440
-
-
-def calculate_weekday_start_times(daily_history):
-    values = {
-        weekday: []
-        for weekday in range(7)
-    }
-
-    for date, datetimes in daily_history.items():
-        if not datetimes:
-            continue
-
-        first_dt = datetimes[0]
-
-        minutes = (
-            first_dt.hour * 60
-            + first_dt.minute
-            + round(first_dt.second / 60)
-        )
-
-        values[date.weekday()].append(minutes)
-
-    result = {}
-
-    for weekday in range(7):
-        result[weekday] = circular_average_minutes(
-            values[weekday]
-        )
-
-    return result
-
-
-def generate_predictions(
-    daily_history,
-    probabilities,
-    start_times,
-    today
-):
-    if len(daily_history) < MIN_ACTIVE_DAYS:
-        print(
-            "実績が少ないため、予測は作成しません。"
-        )
-        return []
-
-    predictions = []
-
-    accumulators = {
-        weekday: 0.0
-        for weekday in range(7)
-    }
-
-    for offset in range(
-        1,
-        PREDICTION_DAYS + 1
-    ):
-        date = today + timedelta(
-            days=offset
-        )
-
-        weekday = date.weekday()
-
-        probability = probabilities.get(
-            weekday,
-            0.0
-        )
-
-        start_minutes = start_times.get(
-            weekday
-        )
-
-        if probability <= 0.5:
-            continue
-
-        if start_minutes is None:
-            continue
-
-        accumulators[weekday] += probability
-
-        if date in daily_history:
-            accumulators[weekday] = max(
-                0.0,
-                accumulators[weekday] - 1.0
-            )
-            continue
-
-        if accumulators[weekday] >= 1.0:
-            accumulators[weekday] -= 1.0
-
-            hour = start_minutes // 60
-            minute = start_minutes % 60
-
-            dt = datetime.combine(
-                date,
-                time(
-                    hour=hour,
-                    minute=minute
-                ),
-                tzinfo=JST
-            )
-
-            predictions.append({
-                "date": date.isoformat(),
-                "datetime": dt.isoformat(),
-                "weekday": weekday,
-                "probability": probability,
-            })
-
-    return predictions
-
-
-def escape_ics_text(value):
-    if value is None:
-        return ""
-
-    value = str(value)
-
-    value = value.replace(
-        "\\",
-        "\\\\"
-    )
-
-    value = value.replace(
-        ";",
-        "\\;"
-    )
-
-    value = value.replace(
-        ",",
-        "\\,"
-    )
-
-    value = value.replace(
-        "\r\n",
-        "\\n"
-    )
-
-    value = value.replace(
-        "\n",
-        "\\n"
-    )
-
-    value = value.replace(
-        "\r",
-        "\\n"
-    )
-
-    return value
 
 
 def format_ics_datetime(dt):
-    if dt.tzinfo is None:
-        dt = dt.replace(
-            tzinfo=JST
-        )
-
-    utc_dt = dt.astimezone(
-        timezone.utc
-    )
-
-    return utc_dt.strftime(
-        "%Y%m%dT%H%M%SZ"
-    )
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def fold_ics_line(line):
     result = []
     current = ""
-
     for char in line:
         test = current + char
-
         if len(test.encode("utf-8")) > 75:
             result.append(current)
             current = " " + char
         else:
             current = test
-
     if current:
         result.append(current)
-
     return "\r\n".join(result)
 
 
-def make_event(
-    uid,
-    start_dt,
-    summary,
-    description
-):
-    end_dt = (
-        start_dt
-        + timedelta(
-            minutes=EVENT_DURATION_MINUTES
-        )
-    )
-
-    dtstamp = format_ics_datetime(
-        start_dt
-    )
-
+def build_calendar(posts):
     lines = [
-        "BEGIN:VEVENT",
-        f"UID:{escape_ics_text(uid)}",
-        f"DTSTAMP:{dtstamp}",
-        f"DTSTART:{format_ics_datetime(start_dt)}",
-        f"DTEND:{format_ics_datetime(end_dt)}",
-        f"SUMMARY:{escape_ics_text(summary)}",
-        f"DESCRIPTION:{escape_ics_text(description)}",
-        "END:VEVENT",
-    ]
-
-    return "\r\n".join(
-        fold_ics_line(line)
-        for line in lines
-    )
-
-
-def build_calendar(
-    actual_posts,
-    predictions
-):
-    events = []
-
-    actual_seen = set()
-
-    for post in actual_posts:
-        post_id = str(
-            post.get("post_id", "")
-        )
-
-        if not post_id:
-            continue
-
-        if post_id in actual_seen:
-            continue
-
-        actual_seen.add(post_id)
-
-        dt = parse_datetime(
-            post.get("datetime", "")
-        )
-
-        if dt is None:
-            continue
-
-        url = post.get("url")
-
-        if not url:
-            url = (
-                f"https://x.com/"
-                f"{USERNAME}/status/{post_id}"
-            )
-
-        description = (
-            "Xの実際の投稿から検出された"
-            "IRIAMライブ開始情報です.\n"
-            f"{url}\n"
-            f"{post.get('iriam_url', '')}"
-        )
-
-        event = make_event(
-            uid=(
-                f"mega-iriam-real-"
-                f"{post_id}@calendar-mega"
-            ),
-            start_dt=dt,
-            summary="【配信開始】IRIAMライブ",
-            description=description
-        )
-
-        events.append(
-            (dt, event)
-        )
-
-    actual_dates = set()
-
-    for post in actual_posts:
-        dt = parse_datetime(
-            post.get("datetime", "")
-        )
-
-        if dt:
-            actual_dates.add(dt.date())
-
-    prediction_seen = set()
-
-    for prediction in predictions:
-        date_string = prediction.get(
-            "date"
-        )
-
-        if not date_string:
-            continue
-
-        if date_string in prediction_seen:
-            continue
-
-        prediction_seen.add(date_string)
-
-        try:
-            date = datetime.strptime(
-                date_string,
-                "%Y-%m-%d"
-            ).date()
-
-        except ValueError:
-            continue
-
-        if date in actual_dates:
-            continue
-
-        dt = parse_datetime(
-            prediction.get(
-                "datetime",
-                ""
-            )
-        )
-
-        if dt is None:
-            continue
-
-        probability = prediction.get(
-            "probability",
-            0
-        )
-
-        description = (
-            "過去のIRIAM配信実績を学習して"
-            "予測した配信開始日時です.\n"
-            f"学習確率: {probability:.1%}"
-        )
-
-        event = make_event(
-            uid=(
-                f"mega-iriam-prediction-"
-                f"{date_string}@calendar-mega"
-            ),
-            start_dt=dt,
-            summary="【予測】IRIAMライブ",
-            description=description
-        )
-
-        events.append(
-            (dt, event)
-        )
-
-    events.sort(
-        key=lambda item: item[0]
-    )
-
-    header = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//Calendar-Mega//IRIAM Calendar//JA",
@@ -862,220 +242,97 @@ def build_calendar(
         "X-WR-CALNAME:メガ・ウルトラギガ IRIAM配信カレンダー",
         "X-WR-TIMEZONE:Asia/Tokyo",
     ]
+    for post in posts:
+        start = datetime.fromisoformat(post["datetime"])
+        end = start + timedelta(minutes=EVENT_DURATION_MINUTES)
+        title = post.get("title") or extract_title(post.get("text", ""))
+        description_parts = [post.get("text", "")]
+        if post.get("iriam_url"):
+            description_parts.append(post["iriam_url"])
+        if post.get("url"):
+            description_parts.append(post["url"])
+        description = "\n".join(p for p in description_parts if p)
+        event = [
+            "BEGIN:VEVENT",
+            f"UID:{post['post_id']}@calendar-mega",
+            f"DTSTAMP:{format_ics_datetime(start)}",
+            f"DTSTART:{format_ics_datetime(start)}",
+            f"DTEND:{format_ics_datetime(end)}",
+            f"SUMMARY:{escape_ics_text(title)}",
+            f"DESCRIPTION:{escape_ics_text(description)}",
+        ]
+        if post.get("iriam_url"):
+            event.append(f"URL:{post['iriam_url']}")
+        event.append("END:VEVENT")
+        lines.extend(fold_ics_line(line) for line in event)
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
 
-    footer = [
-        "END:VCALENDAR"
-    ]
 
-    all_lines = []
+def load_data():
+    try:
+        with open(DATA_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        data = {}
+    data.setdefault("posts", [])
+    data.setdefault("meta", {})
+    return data
 
-    for line in header:
-        all_lines.append(
-            fold_ics_line(line)
-        )
 
-    for _, event in events:
-        all_lines.append(event)
-
-    for line in footer:
-        all_lines.append(
-            fold_ics_line(line)
-        )
-
-    return "\r\n".join(
-        all_lines
-    ) + "\r\n"
+def save(data):
+    data["posts"].sort(key=lambda p: p["datetime"])
+    atomic_write(
+        DATA_FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    )
+    atomic_write(ICS_FILE, build_calendar(data["posts"]))
 
 
 def main():
-    print("=" * 60)
-    print("Calendar-Mega 更新開始")
-    print("=" * 60)
-
-    print("RSSを取得しています...")
-
-    try:
-        new_posts = fetch_posts()
-
-    except Exception as e:
-        print("RSS取得に失敗しました。")
-        print(str(e))
-        print(
-            "既存のcalendar.icsとdata.jsonは"
-            "変更しません。"
-        )
-        raise
-
-    print(
-        f"今回取得した対象投稿: "
-        f"{len(new_posts)}件"
-    )
-
     data = load_data()
-
-    old_posts = data.get(
-        "posts",
-        []
-    )
-
-    print(
-        f"保存済み履歴: "
-        f"{len(old_posts)}件"
-    )
-
-    all_posts = merge_posts(
-        old_posts,
-        new_posts
-    )
-
-    print(
-        f"統合後の全履歴: "
-        f"{len(all_posts)}件"
-    )
-
-    daily_history = build_daily_history(
-        all_posts
-    )
-
-    print(
-        f"活動実績日数: "
-        f"{len(daily_history)}日"
-    )
-
-    probabilities = (
-        calculate_weekday_probabilities(
-            daily_history
-        )
-    )
-
-    weekday_names = [
-        "月",
-        "火",
-        "水",
-        "木",
-        "金",
-        "土",
-        "日",
-    ]
-
-    print("")
-    print("曜日別配信確率:")
-
-    for weekday in range(7):
-        probability = probabilities.get(
-            weekday,
-            0
-        )
-
-        print(
-            f"  {weekday_names[weekday]}曜日: "
-            f"{probability:.1%}"
-        )
-
-    start_times = (
-        calculate_weekday_start_times(
-            daily_history
-        )
-    )
-
-    print("")
-    print("曜日別学習開始時刻:")
-
-    for weekday in range(7):
-        minutes = start_times.get(
-            weekday
-        )
-
-        if minutes is None:
-            print(
-                f"  {weekday_names[weekday]}曜日: "
-                f"データなし"
-            )
-
-        else:
-            hour = minutes // 60
-            minute = minutes % 60
-
-            print(
-                f"  {weekday_names[weekday]}曜日: "
-                f"{hour:02d}:{minute:02d}"
-            )
-
+    known_ids = {p["post_id"] for p in data["posts"]}
     now = datetime.now(JST)
-    today = now.date()
-
-    print("")
-    print(
-        f"現在: "
-        f"{now.strftime('%Y-%m-%d %H:%M:%S %Z')}"
-    )
-
-    predictions = generate_predictions(
-        daily_history=daily_history,
-        probabilities=probabilities,
-        start_times=start_times,
-        today=today
-    )
-
-    print("")
-    print(
-        f"生成した予測イベント: "
-        f"{len(predictions)}件"
-    )
-
-    for prediction in predictions:
-        print(
-            "  "
-            f"{prediction['datetime']} "
-            f"(確率 "
-            f"{prediction['probability']:.1%})"
-        )
-
-    calendar_content = build_calendar(
-        actual_posts=all_posts,
-        predictions=predictions
-    )
-
-    event_count = calendar_content.count(
-        "BEGIN:VEVENT"
-    )
-
-    if event_count == 0:
-        raise RuntimeError(
-            "生成されたcalendar.icsに"
-            "イベントが1件もありません。"
-            "既存ファイルを上書きしません。"
-        )
-
-    print("")
-    print(
-        f"calendar.icsイベント数: "
-        f"{event_count}"
-    )
-
-    data_content = json.dumps(
-        {
-            "posts": all_posts
-        },
-        ensure_ascii=False,
-        indent=2
-    ) + "\n"
-
-    atomic_write(
-        DATA_FILE,
-        data_content
-    )
-
-    atomic_write(
-        ICS_FILE,
-        calendar_content
-    )
-
-    print("")
-    print("=" * 60)
-    print("Calendar-Mega 更新完了")
-    print("=" * 60)
+    
+    try:
+        posts, source = fetch_posts()
+    except Exception as exc:
+        # 取得できない回は警告のみ。15分後の次回に再試行する。
+        print(f"::warning::All sources failed: {exc}")
+        posts, source = [], "none"
+    
+    new_records = []
+    for post in posts:
+        if post["post_id"] in known_ids:
+            continue
+        if not IRIAM_PATTERN.search(post["text"] or ""):
+            continue
+        new_records.append(to_record(post))
+        known_ids.add(post["post_id"])
+    
+    if new_records:
+        data["posts"].extend(new_records)
+        data["meta"]["last_activity"] = now.isoformat()
+        data["meta"]["last_source"] = source
+        save(data)
+        for record in new_records:
+            print(f"Added: {record['datetime']} {record['title']}")
+        return 0
+    
+    # 新規なし。定期実行の60日無効化を避けるため、
+    # 最後の活動から30日以上経っていたら月1回だけ書き込む。
+    last_activity = data["meta"].get("last_activity")
+    if last_activity:
+        last_dt = datetime.fromisoformat(last_activity)
+        if now - last_dt < timedelta(days=HEARTBEAT_DAYS):
+            print(f"No new IRIAM posts ({len(posts)} fetched via {source}).")
+            return 0
+    data["meta"]["last_activity"] = now.isoformat()
+    if source != "none":
+        data["meta"]["last_source"] = source
+    save(data)
+    print("Heartbeat: refreshed meta to keep the schedule alive.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
