@@ -332,6 +332,8 @@ def build_calendar(posts):
         start = datetime.fromisoformat(post["datetime"])
         end = start + timedelta(minutes=EVENT_DURATION_MINUTES)
         title = post.get("title") or extract_title(post.get("text", ""))
+        if not title.startswith("\u3010配信開始\u3011"):
+            title = "\u3010配信開始\u3011" + title
         description_parts = [post.get("text", "")]
         if post.get("iriam_url"):
             description_parts.append(post["iriam_url"])
