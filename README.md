@@ -15,7 +15,9 @@ webcal://raw.githubusercontent.com/Unofficial-site/Calendar-Mega/main/calendar.i
 
 ## 仕組み
 
-- 取得元: FxTwitter API v2 (無料・認証なし)。失敗時は RSS フィードにフォールバック
+- 取得元: FxTwitter API v2 (無料・認証なし)。失敗時は FxTwitter / FixupX の
+  RSS、X公式の埋め込みタイムライン (syndication)、RSSHub、Nitter の順に
+  フォールバックする。どれか1つ生きていれば動く
 - 判定: ポスト本文に web.iriam.app/s/live/ が含まれるか
 - タイトル: ポスト内の隅付き括弧の中身。無ければ本文1行目、それも無ければ固定文
 - 重複防止: post_id で判定 (data.json)

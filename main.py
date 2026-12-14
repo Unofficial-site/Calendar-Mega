@@ -6,7 +6,9 @@
 data.json に追加して calendar.ics を再生成する。無ければ何もしない。
 
 取得元は無料の FxTwitter API v2 (認証なし)。誤404が多いので
-リトライし、ダメなら FxTwitter / FixupX の RSS フィードに落とす。
+リトライし、ダメなら RSS フィード (FxTwitter / FixupX)、
+X公式の埋め込みタイムライン (syndication)、RSSHub、Nitter の
+順にフォールバックする。どれか1つ生きていれば動く。
 全て失敗した回は警告だけ出して正常終了し、次の実行で再試行する
 (カレンダーへの追加はポスト時刻で記録するので、遅れて検知しても
 時刻は正確。重複は post_id で防ぐ)。
@@ -149,32 +151,116 @@ def parse_rss(xml_bytes):
     return posts
 
 
-def fetch_rss():
+# 取得元のフォールバック先 (有名所)。どれか1つ生きていれば動く。
+RSS_SOURCES = [
+    # FxTwitter / FixupX の RSS フィード
+    ("fxtwitter-rss", "https://fxtwitter.com/{user}/feed.xml?count=20"),
+    ("fixupx-rss", "https://fixupx.com/{user}/feed.xml?count=20"),
+    # RSSHub 公開インスタンス (Twitter ルートが有効な所だけ通る)
+    ("rsshub", "https://rsshub.app/twitter/user/{user}"),
+    ("rsshub-forever", "https://rsshub.rssforever.com/twitter/user/{user}"),
+    # Nitter インスタンス (昔からの定番。生きている所だけ通る)
+    ("nitter-poast", "https://nitter.poast.org/{user}/rss"),
+    ("nitter-privacydev", "https://nitter.privacydev.net/{user}/rss"),
+    ("nitter-tiekoetter", "https://nitter.tiekoetter.com/{user}/rss"),
+]
+
+
+def fetch_rss_source(name, url_template):
+    url = url_template.format(user=USERNAME)
     last_error = None
-    for host in ("fxtwitter.com", "fixupx.com"):
-        url = f"https://{host}/{USERNAME}/feed.xml?count={FETCH_COUNT}"
-        for attempt in range(3):
-            try:
-                status, body = fetch(url)
-                if status != 200:
-                    raise RuntimeError(f"HTTP {status}")
-                posts = parse_rss(body)
-                if posts:
-                    return posts
-                raise RuntimeError("RSS parsed but contained no posts")
-            except Exception as exc:
-                last_error = exc
-                if attempt < 2:
-                    time.sleep(3)
-    raise RuntimeError(f"RSS fallback failed: {last_error}")
+    for attempt in range(2):
+        try:
+            status, body = fetch(url)
+            if status != 200:
+                raise RuntimeError(f"HTTP {status}")
+            posts = parse_rss(body)
+            if posts:
+                return posts
+            raise RuntimeError("RSS parsed but contained no posts")
+        except Exception as exc:
+            last_error = exc
+            if attempt < 1:
+                time.sleep(2)
+    raise RuntimeError(f"{name} failed: {last_error}")
+
+
+def parse_syndication(html_bytes):
+    text = html_bytes.decode("utf-8", errors="replace")
+    match = re.search(
+        r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+        text, re.DOTALL,
+    )
+    posts = []
+    if match:
+        try:
+            data = json.loads(match.group(1))
+            entries = (
+                data.get("props", {}).get("pageProps", {})
+                .get("timeline", {}).get("entries", [])
+            )
+            for entry in entries:
+                tweet = entry.get("content", {}).get("tweet") or {}
+                post_id = str(tweet.get("id_str") or "")
+                created = tweet.get("created_at") or ""
+                if not post_id or not created:
+                    continue
+                dt = datetime.strptime(created, "%a %b %d %H:%M:%S %z %Y")
+                posts.append({
+                    "post_id": post_id,
+                    "datetime": dt.astimezone(JST).isoformat(),
+                    "text": tweet.get("full_text") or "",
+                    "url": f"https://x.com/{USERNAME}/status/{post_id}",
+                })
+        except (json.JSONDecodeError, ValueError, AttributeError):
+            posts = []
+    return posts
+
+
+def fetch_syndication():
+    # X 公式の埋め込みタイムライン (認証なし)。
+    url = (
+        f"https://syndication.twitter.com/srv/timeline-profile/"
+        f"screen-name/{USERNAME}"
+    )
+    last_error = None
+    for attempt in range(3):
+        try:
+            status, body = fetch(url)
+            if status != 200:
+                raise RuntimeError(f"HTTP {status}")
+            posts = parse_syndication(body)
+            if posts:
+                return posts
+            raise RuntimeError("syndication parsed but contained no posts")
+        except Exception as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(3)
+    raise RuntimeError(f"syndication failed: {last_error}")
 
 
 def fetch_posts():
     try:
         return fetch_api(), "fxtwitter-api"
     except Exception as api_error:
-        print(f"::warning::Primary source failed ({api_error}); trying RSS")
-        return fetch_rss(), "rss-fallback"
+        print(f"::warning::FxTwitter API failed ({api_error}); trying fallbacks")
+    errors = []
+    for name, template in RSS_SOURCES[:2]:
+        try:
+            return fetch_rss_source(name, template), name
+        except Exception as exc:
+            errors.append(str(exc))
+    try:
+        return fetch_syndication(), "syndication"
+    except Exception as exc:
+        errors.append(str(exc))
+    for name, template in RSS_SOURCES[2:]:
+        try:
+            return fetch_rss_source(name, template), name
+        except Exception as exc:
+            errors.append(str(exc))
+    raise RuntimeError("all sources failed: " + "; ".join(errors))
 
 
 def extract_title(text):
