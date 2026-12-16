@@ -2,7 +2,7 @@ name: Update Mega IRIAM Calendar
 
 on:
   schedule:
-    # 15分ごと
+    # 15分ごと (schedule re-registered 2026-12-16)
     # 毎時00分を避けて実行
     - cron: "07,22,37,52 * * * *"
 
