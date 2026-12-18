@@ -2629,10 +2629,19 @@
       "text": "【鼻声で滅だけどバッチ集め❣️⭐️😭😭】 #IRIAM で配信中！\nhttps://web.iriam.app/s/live/50BOAWYbr1",
       "url": "https://x.com/mega_urtr/status/2129938316065976645",
       "iriam_url": "https://web.iriam.app/s/live/50BOAWYbr1"
+    },
+    {
+      "post_id": "manual-202612181606",
+      "datetime": "2026-12-18T16:06:00+09:00",
+      "title": "【配信開始】",
+      "text": "IRIAM配信通知（2026-12-18 16:06、配信の取り直し含む）。Xに配信開始ポストがなかったため手動登録。",
+      "url": "",
+      "iriam_url": ""
     }
   ],
   "meta": {
-    "last_activity": "2026-12-14T18:16:32.644901+09:00",
-    "backfill": "2026-12-14 search+timeline via treg getxapi"
+    "last_activity": "2026-12-18T16:38:19.258232+09:00",
+    "backfill": "2026-12-14 search+timeline via treg getxapi",
+    "last_source": "manual-iriam-notification"
   }
 }
