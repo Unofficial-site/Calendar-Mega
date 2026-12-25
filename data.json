@@ -2645,11 +2645,19 @@
       "text": "IRIAM配信通知（2026-12-21 18:59、配信の取り直し含む）。Xに配信開始ポストがなかったため手動登録。",
       "url": "",
       "iriam_url": ""
+    },
+    {
+      "post_id": "2136389411797602410",
+      "datetime": "2026-12-25T18:11:42+09:00",
+      "title": "1時間だけお歌🎤",
+      "text": "【1時間だけお歌🎤】 #IRIAM で配信中！\nhttps://web.iriam.app/s/live/SPqoTu3axy",
+      "url": "https://x.com/mega_urtr/status/2136389411797602410",
+      "iriam_url": "https://web.iriam.app/s/live/SPqoTu3axy"
     }
   ],
   "meta": {
-    "last_activity": "2026-12-21T19:05:11.218673+09:00",
+    "last_activity": "2026-12-25T18:13:59.986393+09:00",
     "backfill": "2026-12-14 search+timeline via treg getxapi",
-    "last_source": "manual-iriam-notification"
+    "last_source": "fxtwitter-api"
   }
 }
