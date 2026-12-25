@@ -26,6 +26,9 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # concurrency で待たされた実行が古い SHA を掴んで push 競合しないよう常に最新 main を取る
+          ref: main
 
       - name: Setup Python
         uses: actions/setup-python@v5
