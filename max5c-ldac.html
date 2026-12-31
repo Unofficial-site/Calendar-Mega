@@ -26,7 +26,7 @@ const frames=[
 document.getElementById('go').onclick=async()=>{
  try{
   log('デバイス選択中…');
-  const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC]});
+  const dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
   log('選択: '+(dev.name||'(名前なし)'));
   const server=await dev.gatt.connect();
   log('接続OK');
