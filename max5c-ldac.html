@@ -9,6 +9,7 @@ button{font-size:20px;padding:16px 24px;border-radius:12px;border:0;background:#
 <h2>Max5c LDACをオンにする</h2>
 <p>ヘッドホンの電源を入れて、ボタンを押してMax5cを選んでね。</p>
 <button id="go">つないでLDACオン</button>
+<button id="go2" style="margin-top:12px;background:#444">出ないとき用（全部表示）</button>
 <div id="log"></div>
 <script>
 const logEl=document.getElementById('log');
@@ -47,10 +48,10 @@ async function send(name,frame){
   }
   log('  この項目は送れなかった。次へ進む');
 }
-document.getElementById('go').onclick=async()=>{
+async function run(all){
  try{
   log('デバイス選択中…');
-  dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
+  dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
   log('選択: '+(dev.name||'(名前なし)'));
   await connect();
   for(const [name,frame] of frames){
@@ -60,5 +61,7 @@ document.getElementById('go').onclick=async()=>{
   log('全部終わり。ヘッドホンの電源を切って入れ直して、Dongle Proで確認して。');
   log('LDACの返事に FF が入ってたら成功。02のままなら受け付けてない。');
  }catch(e){ log('エラー: '+(e&&e.message||e)); }
-};
+}
+document.getElementById('go').onclick=()=>run(false);
+document.getElementById('go2').onclick=()=>run(true);
 </script></body></html>
