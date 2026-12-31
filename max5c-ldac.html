@@ -3,65 +3,68 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Max5c LDACオン</title>
 <style>body{font-family:-apple-system,sans-serif;margin:20px;background:#111;color:#eee}
-button{font-size:20px;padding:16px 24px;border-radius:12px;border:0;background:#6c2bd9;color:#fff;width:100%}
+button{font-size:20px;padding:16px 24px;border-radius:12px;border:0;background:#6c2bd9;color:#fff;width:100%;margin-top:12px}
 #log{white-space:pre-wrap;font-family:monospace;font-size:14px;margin-top:16px;line-height:1.6}</style>
 </head><body>
 <h2>Max5c LDACをオンにする</h2>
-<p>ヘッドホンの電源を入れて、ボタンを押してMax5cを選んでね。</p>
-<button id="go">つないでLDACオン</button>
-<button id="go2" style="margin-top:12px;background:#444">出ないとき用（全部表示）</button>
+<button id="go">LDACオンを送る</button>
+<button id="scan" style="background:#444">値の総当たり（01〜10とFF）</button>
 <div id="log"></div>
 <script>
 const logEl=document.getElementById('log');
 const log=s=>{logEl.textContent+=s+"\n";};
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0').toUpperCase()).join('');
-const bytes=h=>new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
 const SVC='66666666-6666-6666-6666-666666666666';
 const CHR='77777777-7777-7777-7777-777777777777';
-const frames=[
- ['LDACオン','AABBCC0F01FF0013'],
- ['2台同時接続オフ','AABBCC0B01000192'],
- ['ゲームモードオフ','AABBCC0601009051'],
- ['空間オーディオオフ','AABBCC120100D055'],
- ['LDACオン(もう一回)','AABBCC0F01FF0013'],
-];
-let dev,chr;
+function frame(sub,val){
+  const payload=[sub,0x01,val];
+  let crc=0xFFFF;
+  for(const b of payload){ crc^=b; for(let i=0;i<8;i++) crc=(crc&1)?(crc>>1)^0xA001:crc>>1; }
+  return new Uint8Array([0xAA,0xBB,0xCC,...payload,crc&0xFF,(crc>>8)&0xFF]);
+}
+let dev,chr,lastReply='';
 async function connect(){
   const server=await dev.gatt.connect();
   const svc=await server.getPrimaryService(SVC);
   chr=await svc.getCharacteristic(CHR);
   await chr.startNotifications();
   chr.addEventListener('characteristicvaluechanged',e=>{
-    log('返事: '+hex(e.target.value.buffer));
+    lastReply=hex(e.target.value.buffer);
+    log('返事: '+lastReply);
   });
   log('接続OK');
 }
-async function send(name,frame){
-  log('送信 '+name+': '+frame);
+async function send(sub,val,label){
+  const f=frame(sub,val);
+  log('送信 '+label+': '+hex(f.buffer));
   for(let i=0;i<3;i++){
-    try{ await chr.writeValueWithResponse(bytes(frame)); log('  書き込みOK'); return; }
-    catch(e){
-      log('  失敗('+(i+1)+'回目) つなぎ直す…');
-      await new Promise(r=>setTimeout(r,1500));
-      try{ await connect(); }catch(e2){ log('  再接続失敗、待つ…'); await new Promise(r=>setTimeout(r,2000)); }
-    }
+    try{ await chr.writeValueWithResponse(f); await new Promise(r=>setTimeout(r,700)); return lastReply; }
+    catch(e){ log('  失敗、つなぎ直す…'); await new Promise(r=>setTimeout(r,1500));
+      try{ await connect(); }catch(e2){ await new Promise(r=>setTimeout(r,2000)); } }
   }
-  log('  この項目は送れなかった。次へ進む');
+  return '';
 }
-async function run(all){
- try{
+async function pick(){
   log('デバイス選択中…');
-  dev=await navigator.bluetooth.requestDevice(all?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
+  dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
   log('選択: '+(dev.name||'(名前なし)'));
   await connect();
-  for(const [name,frame] of frames){
-    await send(name,frame);
-    await new Promise(r=>setTimeout(r,1000));
-  }
-  log('全部終わり。ヘッドホンの電源を切って入れ直して、Dongle Proで確認して。');
-  log('LDACの返事に FF が入ってたら成功。02のままなら受け付けてない。');
- }catch(e){ log('エラー: '+(e&&e.message||e)); }
 }
-document.getElementById('go').onclick=()=>run(false);
-document.getElementById('go2').onclick=()=>run(true);
+document.getElementById('go').onclick=async()=>{
+ try{
+  await pick();
+  await send(0x0F,0xFF,'LDACオン');
+  log('終わり。返事にFFが入ってたら成功。');
+ }catch(e){ log('エラー: '+(e&&e.message||e)); }
+};
+document.getElementById('scan').onclick=async()=>{
+ try{
+  await pick();
+  for(const v of [0x01,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x10,0x20,0xFF]){
+    const r=await send(0x0F,v,'HD値 '+v.toString(16).toUpperCase().padStart(2,'0'));
+    log('  → 値'+v.toString(16).toUpperCase().padStart(2,'0')+' の返事: '+r);
+  }
+  log('総当たり終わり。ログ全部送って。');
+ }catch(e){ log('エラー: '+(e&&e.message||e)); }
+};
 </script></body></html>
