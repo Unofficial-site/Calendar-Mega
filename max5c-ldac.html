@@ -18,34 +18,47 @@ const bytes=h=>new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
 const SVC='66666666-6666-6666-6666-666666666666';
 const CHR='77777777-7777-7777-7777-777777777777';
 const frames=[
+ ['LDACオン','AABBCC0F01FF0013'],
  ['2台同時接続オフ','AABBCC0B01000192'],
  ['ゲームモードオフ','AABBCC0601009051'],
  ['空間オーディオオフ','AABBCC120100D055'],
- ['LDACオン','AABBCC0F01FF0013'],
+ ['LDACオン(もう一回)','AABBCC0F01FF0013'],
 ];
-document.getElementById('go').onclick=async()=>{
- try{
-  log('デバイス選択中…');
-  const dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
-  log('選択: '+(dev.name||'(名前なし)'));
+let dev,chr;
+async function connect(){
   const server=await dev.gatt.connect();
-  log('接続OK');
   const svc=await server.getPrimaryService(SVC);
-  const chr=await svc.getCharacteristic(CHR);
+  chr=await svc.getCharacteristic(CHR);
   await chr.startNotifications();
   chr.addEventListener('characteristicvaluechanged',e=>{
     log('返事: '+hex(e.target.value.buffer));
   });
-  log('通知オン');
-  for(const [name,frame] of frames){
-    log('送信 '+name+': '+frame);
-    try{ await chr.writeValueWithResponse(bytes(frame)); log('  書き込みOK(応答あり)'); }
-    catch(e){ log('  応答あり失敗: '+e.message);
-      await chr.writeValueWithoutResponse(bytes(frame)); log('  書き込みOK(応答なし)'); }
-    await new Promise(r=>setTimeout(r,800));
+  log('接続OK');
+}
+async function send(name,frame){
+  log('送信 '+name+': '+frame);
+  for(let i=0;i<3;i++){
+    try{ await chr.writeValueWithResponse(bytes(frame)); log('  書き込みOK'); return; }
+    catch(e){
+      log('  失敗('+(i+1)+'回目) つなぎ直す…');
+      await new Promise(r=>setTimeout(r,1500));
+      try{ await connect(); }catch(e2){ log('  再接続失敗、待つ…'); await new Promise(r=>setTimeout(r,2000)); }
+    }
   }
-  log('全部送った。ヘッドホンの電源を切って入れ直して、Dongle Proで確認して。');
-  log('返事に FF が入ってたらLDACオン成功。02のままなら受け付けてない。');
- }catch(e){ log('エラー: '+e.message); }
+  log('  この項目は送れなかった。次へ進む');
+}
+document.getElementById('go').onclick=async()=>{
+ try{
+  log('デバイス選択中…');
+  dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]},{namePrefix:'UGREEN'},{namePrefix:'HiTune'}],optionalServices:[SVC]});
+  log('選択: '+(dev.name||'(名前なし)'));
+  await connect();
+  for(const [name,frame] of frames){
+    await send(name,frame);
+    await new Promise(r=>setTimeout(r,1000));
+  }
+  log('全部終わり。ヘッドホンの電源を切って入れ直して、Dongle Proで確認して。');
+  log('LDACの返事に FF が入ってたら成功。02のままなら受け付けてない。');
+ }catch(e){ log('エラー: '+(e&&e.message||e)); }
 };
 </script></body></html>
