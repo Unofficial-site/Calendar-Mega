@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Max5c LDACオン（Android Chrome）</title>
+<style>body{font-family:sans-serif;margin:20px;background:#111;color:#eee}
+button{font-size:20px;padding:16px 24px;border-radius:12px;border:0;background:#6c2bd9;color:#fff;width:100%;margin-top:12px}
+#log{white-space:pre-wrap;font-family:monospace;font-size:14px;margin-top:16px;line-height:1.6}</style>
+</head><body>
+<h2>Max5c LDACをオンにする v1</h2>
+<p>AndroidのChromeで開いてね。先にAndroidの設定でMax5cとペアリングしておくこと。</p>
+<button id="go">LDACオンを送る</button>
+<div id="log"></div>
+<script>
+const logEl=document.getElementById('log');
+const log=s=>{logEl.textContent+=s+"\n";};
+const hex=a=>[...a].map(x=>x.toString(16).padStart(2,'0').toUpperCase()).join('');
+function frame(sub,val){
+  const payload=[sub,0x01,val];
+  let crc=0xFFFF;
+  for(const b of payload){ crc^=b; for(let i=0;i<8;i++) crc=(crc&1)?(crc>>1)^0xA001:crc>>1; }
+  return new Uint8Array([0xAA,0xBB,0xCC,...payload,crc&0xFF,(crc>>8)&0xFF]);
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+document.getElementById('go').addEventListener('click',async()=>{
+  logEl.textContent='';
+  if(!('serial' in navigator)){ log('エラー: このブラウザはWeb Serial非対応。AndroidのChromeで開いて'); return; }
+  try{
+    log('デバイス選択中… Max5cを選んで');
+    const port=await navigator.serial.requestPort({
+      filters:[{bluetoothServiceClassId:'00001101-0000-1000-8000-00805f9b34fb'}],
+      allowedBluetoothServiceClassIds:['00001101-0000-1000-8000-00805f9b34fb']
+    });
+    await port.open({baudRate:115200});
+    log('接続OK');
+    const writer=port.writable.getWriter();
+    const reader=port.readable.getReader();
+    let buf=[];
+    const readLoop=(async()=>{
+      try{ while(true){ const {value,done}=await reader.read(); if(done)break;
+        if(value){ buf.push(...value); log('受信: '+hex(value)); } } }
+      catch(e){ log('受信終了: '+e.name+' '+e.message); }
+    })();
+    const cmds=[[0x0B,0x00,'マルチポイントOFF'],[0x06,0x00,'ゲームモードOFF'],[0x12,0x00,'空間オーディオOFF'],[0x0F,0xFF,'LDACオン']];
+    for(const [sub,val,label] of cmds){
+      const f=frame(sub,val);
+      log('送信 '+label+': '+hex(f));
+      await writer.write(f);
+      await sleep(900);
+    }
+    log('送信完了。ヘッドホンの電源を入れ直して、Dongle ProでLDACになるか確認して');
+    await sleep(1500);
+    try{ reader.releaseLock(); }catch(e){}
+    try{ writer.releaseLock(); }catch(e){}
+    try{ await port.close(); }catch(e){}
+  }catch(e){
+    log('エラー: '+e.name+' '+e.message);
+    log('選択画面にMax5cが出ない場合は、先にAndroid設定でペアリングしてからもう一度');
+  }
+});
+</script>
+</body></html>
